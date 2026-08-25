@@ -175,6 +175,10 @@ then `npm run sync -- acme-co`. The portal checks it: the repository has to be i
 project as the client's data (the project on the agency's BigQuery settings, or the client's own
 if it has one), and it will refuse a path in anyone else's project.
 
+Leaving `dataform_repository` as `""` (how the example client ships) means *not registered* —
+the sync accepts it and the client simply gets no transform step. Blanking a path that was
+previously registered **un-registers it**, quietly: runs stay green and report `SKIPPED`.
+
 **A brand-new client with no Dataform repo yet is fine** — orchestration runs the syncs and the
 run reports `Dataform: SKIPPED — no repository registered`. Note what that means: the run is
 still **green**, because the syncs really did succeed. A client whose repo you forgot to register
