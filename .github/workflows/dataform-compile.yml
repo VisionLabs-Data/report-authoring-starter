@@ -36,3 +36,29 @@ jobs:
             echo "=== $d (@dataform/cli@$VER)"
             (cd "$d" && npx -y @dataform/cli@"$VER" compile)
           done
+
+  # Publishing was a hand-run command, and forgetting it is silent: CI stays green, the
+  # portal keeps compiling the branch hourly, and it keeps building YESTERDAY's models.
+  # The report half of this repo already ships on merge; the model half did not, which is
+  # exactly how a report and the table it reads come apart.
+  #
+  # Safe to run unconditionally: dataform-sync.sh builds each branch commit with
+  # `git commit-tree` from the subfolder's tree object, so when nothing changed the tree
+  # hashes match and it is a genuine no-op rather than an empty commit.
+  publish:
+    if: github.event_name == 'push'
+    needs: compile
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # Full history: commit-tree parents the new commit on the existing branch tip, and a
+      # shallow clone has neither the tip nor the tree objects it needs.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Publish each client's models to its dataform/<slug> branch
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          bash scripts/dataform-sync.sh --all

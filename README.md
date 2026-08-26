@@ -29,11 +29,22 @@ connects the repo, creates the key, and writes `portal.config.json` for you. By 
    client. The first sync is what tells the portal your `gcp_project_id` and `datasets`,
    which is what `get_client_schema` reads. A client with only a `client.config.json`
    registers fine; the example report is `portal.sync: false` so nothing placeholder ships.
-7. **Data.** For data-driven reports, add the client's BigQuery service account in the portal
-   (Clients → the client → Integrations). `get_client_schema` and every query read through it;
-   until then it answers "BigQuery credentials are not configured for this client".
+7. **Connect BigQuery — once for the whole agency.** Portal admin → **Settings →
+   Integrations → BigQuery**, paste your GCP service account's JSON key. Every client
+   inherits it, so this is not a per-client step; a client only needs its own key (Clients →
+   the client → Integrations) if you want it isolated in its own project. Until one is set,
+   `get_client_schema` returns nothing and answers "BigQuery credentials are not configured
+   for this client". (The project id is read from the key — you cannot paste a key from one
+   project and a project id from another.)
+8. **Modelled data (optional).** If this client needs a transform layer rather than raw
+   synced tables, see **[Dataform](#dataform-modelled-data-optional)** below. Reports work
+   fine without it.
 
-No DNS or hosting setup: your reports render on `<agency>-reports.mythicdata.io` automatically.
+No DNS or hosting setup, and nothing to wait for: your reports render on
+`<your-agency-slug>-reports.mythicdata.io`, issued when your agency is created. It is on a
+zone we own, so the certificate and DNS already exist. If `npm run sync` ever answers *"your
+agency has no report host yet"*, your agency predates that and a platform admin enables it
+in one click — nothing on your side changes.
 
 ## Managing clients from Claude Code
 
@@ -156,6 +167,44 @@ history or a failed Artifacts write refuses the archive. This makes repo-origin 
 restorable even without a connected GitHub App. Re-adding a repo-deleted report revives it;
 re-adding files never silently undoes a portal archive.
 
+## Dataform (modelled data, optional)
+
+Reports can query whatever Airbyte syncs into BigQuery. When you want a modelling layer on
+top of that — cleaned `staging_*` tables, reporting-ready `main_*` tables — each client gets
+its own Dataform pipeline, driven from this repo. Full detail is in the **dataform-pipeline**
+skill; the shape is:
+
+**Once for the agency:**
+
+```bash
+scripts/dataform-gcp-setup.sh <your-gcp-project>     # APIs, service agent, GitHub PAT, IAM
+```
+
+**Per client:**
+
+```bash
+# 1. author models in clients/<slug>/dataform/, commit on main
+npm run dataform:sync -- <slug>       # publish them to the dataform/<slug> branch
+scripts/dataform-gcp-client.sh <slug> # create the GCP repo + release/workflow configs
+# 2. paste the path it prints into clients/<slug>/client.config.json as dataform_repository
+npm run sync -- <slug>                # register it with the portal
+```
+
+Two things worth knowing up front:
+
+- **Each client's models live on their own `dataform/<slug>` branch**, published from
+  `clients/<slug>/dataform/` by `npm run dataform:sync`. That is not a style choice: GCP
+  Dataform requires `workflow_settings.yaml` at the repository *root* and cannot be pointed
+  at a subdirectory. Never edit those branches — they are generated output, rebuilt from the
+  committed folder's tree, so anything you commit there is lost on the next sync.
+- **`dataform_repository` is what makes the portal transform anything.** Leave it empty and
+  the nightly run syncs sources, transforms nothing, and still reports **succeeded** — look
+  at the `Dataform:` line, which says `SKIPPED`, not the run status.
+
+The portal owns the schedule (`scripts/dataform-gcp-client.sh` deliberately creates the
+workflow config *without* a cron), so runs happen after that client's Airbyte syncs land
+rather than at a fixed hour that might beat them.
+
 ## Continuous sync (GitHub Actions)
 
 `.github/workflows/sync.yml` runs the same build + sync on every change under
@@ -196,7 +245,12 @@ to verify them. Its CI pins their source hashes so a source change requires re-v
 - `clients/example-client/` — a working example report to copy from
 - `scripts/build-reports.ts` / `scripts/sync.ts` — the whole toolchain (no server to run)
 - `.claude/skills/` — the authoring skills: **report-planner**, **report-builder**
-  (split-file + runtime reference), **dataviz**, **authoring-workflow**
+  (split-file + runtime reference), **dataviz**, **authoring-workflow**, and
+  **dataform-pipeline** (the modelling layer)
+- `scripts/dataform-*.sh` — the Dataform toolchain: one-time agency GCP setup, per-client
+  repo creation, and publishing each client's models to the branch GCP reads
+- `.github/workflows/dataform-compile.yml` — compiles every client's models on PR and
+  publishes them on merge
 - `.mcp.json` — the portal MCP connection (client selection, schema exploration,
   query validation, plus the portal's chat-authoring tools)
 

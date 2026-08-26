@@ -63,6 +63,16 @@ for SLUG in "${SLUGS[@]}"; do
   SRC="clients/$SLUG/dataform"
   BRANCH="dataform/$SLUG"
 
+  # An unconfigured template is not a client. clients/example-client ships a dataform/
+  # folder so there is something to copy, and its workflow_settings.yaml still names the
+  # placeholder project — dataform-gcp-client.sh refuses that value outright, so the branch
+  # could never be linked to a GCP repo. Publishing it anyway would put a dead
+  # dataform/example-client branch in every agency's repo the first time CI ran --all.
+  if grep -qE '^defaultProject:[[:space:]]*your-agency-gcp-project[[:space:]]*$' "$SRC/workflow_settings.yaml" 2>/dev/null; then
+    echo "[skip] $SLUG: defaultProject is still the placeholder — set it before publishing"
+    continue
+  fi
+
   TREE=$(git rev-parse -q --verify "HEAD:$SRC" 2>/dev/null) \
     || die "$SRC is not committed on HEAD — commit it on main first"
 
