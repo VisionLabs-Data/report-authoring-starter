@@ -10,6 +10,7 @@
  * Usage:
  *   npm run sync                       # sync all clients (publish)
  *   npm run sync -- --draft            # sync as DRAFTS (returns preview URLs)
+ *   npm run sync -- --force            # sync an older checkout on purpose (skips the order check)
  *   npm run sync -- acme-co            # one client
  *   npm run sync -- acme-co --draft
  *
@@ -19,6 +20,7 @@
 
 import { readFile, readdir, stat } from "fs/promises";
 import { join } from "path";
+import { execFileSync } from "child_process";
 import { specHash } from "./lib/report-sync-core";
 import "dotenv/config";
 
@@ -72,9 +74,26 @@ async function exists(p: string): Promise<boolean> {
   try { await stat(p); return true; } catch { return false; }
 }
 
+/**
+ * The commit this checkout is at. Sent with a publishing sync so the portal can skip a
+ * run that arrives out of order: a workflow run for an older commit that starts late
+ * would otherwise put its older reports live over a newer commit's (it happened once,
+ * an 11-minute-late run). The portal compares commit times and skips a strictly older
+ * one. `--force` leaves it out, for the rare deliberate sync of an older checkout.
+ */
+function headCommit(): { sha: string; committed_at: string } | undefined {
+  try {
+    const [sha, committed_at] = execFileSync("git", ["log", "-1", "--format=%H %cI"], { cwd: ROOT, encoding: "utf8" }).trim().split(" ");
+    return sha && committed_at ? { sha, committed_at } : undefined;
+  } catch {
+    return undefined; // not a git checkout: sync as before, unordered
+  }
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const draft = args.includes("--draft");
+  const commit = draft || args.includes("--force") ? undefined : headCommit();
   const clientFilter = args.find((a) => !a.startsWith("--"));
 
   const portalCfg = JSON.parse(await readFile(join(ROOT, "portal.config.json"), "utf-8")) as PortalConfig;
@@ -198,10 +217,11 @@ async function main() {
         Authorization: `Bearer ${apiKey}`,
         "X-Client-Id": binding.portalClientId,
       },
-      body: JSON.stringify({ client: slug, client_config: clientConfig, reports }),
+      body: JSON.stringify({ client: slug, client_config: clientConfig, reports, ...(commit ? { commit } : {}) }),
     });
 
     const body = (await res.json().catch(() => ({}))) as {
+      stale?: boolean;
       results?: Array<{ slug: string; action: string; previewUrl?: string; reason?: string; error?: string }>;
       error?: string;
     };
@@ -211,6 +231,7 @@ async function main() {
       continue;
     }
 
+    if (body.stale) console.log(`[stale] ${slug}: a newer commit is already synced, so this run changed nothing`);
     for (const r of body.results ?? []) {
       const extra = r.previewUrl ? `\n         preview: ${r.previewUrl}` : r.reason ? ` (${r.reason})` : r.error ? ` — ${r.error}` : "";
       console.log(`[${r.action}] ${slug}/${r.slug}${extra}`);
