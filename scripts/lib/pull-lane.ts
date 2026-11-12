@@ -1,7 +1,7 @@
 import { readFile, writeFile, mkdir, readdir, lstat, rm, chmod } from "node:fs/promises";
 import { join, dirname, resolve, relative } from "node:path";
 import { execFileSync } from "node:child_process";
-import { specHash } from "./report-sync-core";
+import { specHash, assembleFromFiles } from "./report-sync-core";
 
 const SLUG = /^[a-z0-9][a-z0-9-]{0,80}$/;
 const SOURCE = /^(template\.html|styles\.css|[a-z0-9][a-z0-9._-]{0,80}\.js)$/;
@@ -12,6 +12,16 @@ export interface PullBody { client: string; reports: PulledReport[]; operations?
 interface Receipt extends Operation { client: string; snapshot: Snapshot }
 const receiptPath = (root: string, client: string, slug: string) => join(root, "clients", client, ".report-lifecycle", `${slug}.json`);
 function slug(value: string) { if (!SLUG.test(value)) throw new Error("Invalid client/report slug"); }
+function snapshotRepo(root: string): string {
+  try {
+    const remote = execFileSync("git", ["remote", "get-url", "origin"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    const path = remote.startsWith("git@github.com:") ? remote.slice("git@github.com:".length)
+      : new URL(remote).hostname === "github.com" ? new URL(remote).pathname.slice(1) : "";
+    const repo = path.replace(/\.git$/, "");
+    if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) return repo; // never retain URL credentials
+  } catch { /* A genuinely offline checkout has no connected repository identity. */ }
+  return "pull/offline";
+}
 async function exists(path: string) { try { await lstat(path); return true; } catch (e: any) { if (e.code === "ENOENT") return false; throw e; } }
 async function safe(root: string, path: string) {
   const rel = relative(resolve(root), resolve(path));
@@ -57,6 +67,18 @@ function validSnapshot(s: Snapshot, client: string, report: string) {
   const queryOnly = !parsed.html_source && parsed.queries && typeof parsed.queries === "object" && !Array.isArray(parsed.queries) && Object.keys(parsed.queries).length > 0;
   if (!hasHtml && !queryOnly) throw new Error("Complete report source or queries required for reversible removal");
 }
+/** A source-only snapshot may gain exactly its canonical build output, never different HTML. */
+function withoutGeneratedHtml(files: Snapshot["files"], snapshot: Snapshot, client: string, report: string) {
+  const prefix = `clients/${client}/reports/${report}`;
+  const builtPath = `${prefix}.report.html`;
+  if (snapshot.files.some(f => f.path === builtPath)) return files;
+  const source = Object.fromEntries(snapshot.files.filter(f => f.path.startsWith(`${prefix}/`) && SOURCE.test(f.path.slice(prefix.length + 1)))
+    .map(f => [f.path.slice(prefix.length + 1), Buffer.from(f.base64, "base64").toString("utf8")]));
+  const built = files.find(f => f.path === builtPath);
+  return built?.mode === "100644" && Buffer.from(built.base64, "base64").toString("utf8") === assembleFromFiles(source)
+    ? files.filter(f => f.path !== builtPath) : files;
+}
+
 export async function fetchPull(base: string, key: string, clientId: string, http: typeof fetch = fetch): Promise<PullBody> {
   const response = await http(`${base.replace(/\/+$/, "")}/v1/report-authoring/pull`, { headers: { Authorization: `Bearer ${key}`, "X-Client-Id": clientId } });
   const body = await response.json();
@@ -96,7 +118,9 @@ export async function applyPull(root: string, client: string, clientId: string, 
     // Preserve original metadata bytes when its semantic value did not change.
     const oldMeta = await exists(metaPath) ? await readFile(metaPath, "utf8") : null;
     desired.set(metaPath, oldMeta && specHash(JSON.parse(oldMeta)) === specHash(meta) ? oldMeta : `${JSON.stringify(meta, null, 2)}\n`);
-    const removed = (await reportFiles(root, client, r.slug)).filter(f => f.path.startsWith(`clients/${client}/reports/${r.slug}/`) && SOURCE.test(f.path.split("/").at(-1)!) && !desired.has(join(root, f.path)));
+    const sourcePrefix = `clients/${client}/reports/${r.slug}/`;
+    const removed = (await reportFiles(root, client, r.slug)).filter(f => f.path.startsWith(sourcePrefix)
+      && SOURCE.test(f.path.slice(sourcePrefix.length)) && !desired.has(join(root, f.path)));
     let changed = removed.length > 0;
     for (const [path, bytes] of desired) {
       await safe(root, path);
@@ -121,12 +145,12 @@ export async function applyPull(root: string, client: string, clientId: string, 
     const actual = await reportFiles(root, client, op.slug);
     // A portal retry gets a new request timestamp. If files are already gone, keep the
     // prior recovery bytes but write a new receipt; never acknowledge the old request.
-    const recoverPrior = !actual.length && op.action === "archive" && old?.action === "archive"
+    const recoverPrior = op.action === "archive" && old?.action === "archive"
       && old.client === clientId && old.report_id === op.report_id;
     const snapshot = op.snapshot ?? (same || recoverPrior ? old?.snapshot : undefined);
     if (op.action === "restore" && !snapshot) throw new Error(`${op.slug}: retained restore files missing`);
     if (snapshot) validSnapshot(snapshot, client, op.slug);
-    const matches = op.action === "archive" ? actual.length === 0 : specHash(actual) === specHash([...snapshot!.files].sort((a,b) => a.path.localeCompare(b.path)));
+    const matches = op.action === "archive" ? actual.length === 0 : specHash(withoutGeneratedHtml(actual, snapshot!, client, op.slug)) === specHash([...snapshot!.files].sort((a,b) => a.path.localeCompare(b.path)));
     if (matches && same) continue;
     pending++;
     if (check) continue;
@@ -138,15 +162,15 @@ export async function applyPull(root: string, client: string, clientId: string, 
           if (JSON.parse(await readFile(sibling, "utf8")).html_source === `${op.slug}.report.html`) throw new Error("Removal would break a sibling's shared HTML dependency");
         }
       }
-      const retained = snapshot ?? { repo: "pull/offline", branch: "main", head: execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim(), files: actual };
+      const retained = snapshot ?? { repo: snapshotRepo(root), branch: "main", head: execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim(), files: actual };
       validSnapshot(retained, client, op.slug);
-      if (snapshot && !matches && specHash(actual) !== specHash([...retained.files].sort((a,b) => a.path.localeCompare(b.path)))) throw new Error("Report changed since the removal receipt was written");
+      if (snapshot && actual.some(f => !retained.files.some(s => s.path === f.path && s.mode === f.mode && s.base64 === f.base64))) throw new Error("Report changed since the removal receipt was written");
       // Commit this recovery receipt with the removal. CI uploads it before confirming archive.
       await put(root, path, `${JSON.stringify({ ...op, client: clientId, snapshot: retained }, null, 2)}\n`);
       const prefix = join(reportsDir, op.slug);
       for (const target of [`${prefix}.report.json`, `${prefix}.report.html`, prefix]) { await safe(root, target); await rm(target, { recursive: true, force: true }); }
     } else {
-      if (actual.some(f => !snapshot!.files.some(s => s.path === f.path && s.base64 === f.base64 && s.mode === f.mode))) throw new Error("Restore would overwrite repository changes");
+      if (withoutGeneratedHtml(actual, snapshot!, client, op.slug).some(f => !snapshot!.files.some(s => s.path === f.path && s.base64 === f.base64 && s.mode === f.mode))) throw new Error("Restore would overwrite repository changes");
       for (const f of snapshot!.files) { await put(root, join(root, f.path), Buffer.from(f.base64, "base64")); await chmod(join(root, f.path), f.mode === "100755" ? 0o755 : 0o644); }
       await put(root, path, `${JSON.stringify({ ...op, client: clientId }, null, 2)}\n`);
     }
@@ -158,6 +182,46 @@ export async function applyPull(root: string, client: string, clientId: string, 
 export function deletedReports(body: PullBody, present: string[]): string[] {
   return (body.synced_reports ?? []).map(r => { slug(r.slug); return r.slug; }).filter(s => !present.includes(s));
 }
+/** Recover original files from this binding's git history before a repo deletion can archive anything. */
+export async function deletedSnapshots(root: string, client: string, clientId: string, deleted: string[]) {
+  slug(client);
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: root, maxBuffer: 50 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
+  const out: Record<string, Snapshot> = {};
+  for (const report of deleted) {
+    slug(report);
+    const prefix = `clients/${client}/reports/${report}`;
+    const metaPath = `${prefix}.report.json`;
+    if (git("ls-tree", "--name-only", "HEAD", "--", metaPath).length || await exists(join(root, metaPath))) throw new Error(`${report}: commit the metadata removal before syncing deletion`);
+    const commits = git("rev-list", "--max-count=100", "HEAD", "--", metaPath).toString("utf8").trim().split("\n").filter(Boolean);
+    let snapshot: Snapshot | undefined;
+    for (const change of commits) {
+      // Use the tree immediately BEFORE removal, not the last metadata edit: source
+      // may have changed many times without touching .report.json.
+      let sha = change;
+      if (!git("ls-tree", "--name-only", sha, "--", metaPath).length) {
+        const parent = git("rev-list", "--parents", "-1", sha).toString("utf8").trim().split(" ")[1];
+        if (!parent || !git("ls-tree", "--name-only", parent, "--", metaPath).length) continue;
+        sha = parent;
+      }
+      const binding = JSON.parse(git("show", `${sha}:portal.config.json`).toString("utf8"));
+      if (binding.clients?.[client]?.portalClientId !== clientId) throw new Error(`${report}: historical files belong to another client binding`);
+      const entries = git("ls-tree", "-rz", sha, "--", metaPath, `${prefix}.report.html`, prefix).toString("utf8").split("\0").filter(Boolean);
+      const files = entries.map(entry => {
+        const [header, path] = entry.split("\t");
+        const [mode, type, blob] = header.split(" ");
+        if (type !== "blob" || !["100644", "100755"].includes(mode) || !allowed(path, client, report)) throw new Error(`${report}: unsupported historical file`);
+        return { path, mode, base64: git("cat-file", "blob", blob).toString("base64") };
+      });
+      snapshot = { repo: snapshotRepo(root), branch: "main", head: sha, files };
+      validSnapshot(snapshot, client, report);
+      break;
+    }
+    if (!snapshot) throw new Error(`${report}: complete git history required for reversible deletion (fetch full history, then retry)`);
+    out[report] = snapshot;
+  }
+  return out;
+}
+
 export async function presentReports(root: string, client: string): Promise<string[]> {
   slug(client); const dir = join(root, "clients", client, "reports"); await safe(root, dir);
   if (!await exists(dir)) return [];
@@ -188,15 +252,16 @@ export async function lifecycleReceipts(root: string, client: string, clientId: 
     const tracked = execFileSync("git", ["ls-tree", "-r", "--name-only", "HEAD", "--", `${prefix}.report.json`, `${prefix}.report.html`, prefix], { cwd: root, encoding: "utf8", maxBuffer: 50 * 1024 * 1024 }).trim().split("\n").filter(Boolean);
     if (op.action === "archive") { if (tracked.length || (await reportFiles(root, client, op.slug)).length) continue; }
     else {
-      if (tracked.length !== receipt.snapshot.files.length) continue;
-      let match = true;
-      for (const f of receipt.snapshot.files) {
-        const bytes = execFileSync("git", ["show", `HEAD:${f.path}`], { cwd: root, maxBuffer: 50 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
-        if (bytes.toString("base64") !== f.base64) match = false;
-        const mode = execFileSync("git", ["ls-tree", "HEAD", "--", f.path], { cwd: root, encoding: "utf8" }).slice(0, 6);
-        if (mode !== f.mode) match = false;
-      }
-      if (!match) continue;
+      const headFiles = tracked.map(path => ({ path,
+        base64: execFileSync("git", ["show", `HEAD:${path}`], { cwd: root, maxBuffer: 50 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] }).toString("base64"),
+        mode: execFileSync("git", ["ls-tree", "HEAD", "--", path], { cwd: root, encoding: "utf8" }).slice(0, 6),
+      }));
+      const digest = (files: Snapshot["files"]) => specHash([...files].sort((a, b) => a.path.localeCompare(b.path)));
+      const expected = digest(receipt.snapshot.files);
+      if (digest(withoutGeneratedHtml(headFiles, receipt.snapshot, client, op.slug)) !== expected) continue;
+      const actual = await reportFiles(root, client, op.slug);
+      if (digest(withoutGeneratedHtml(actual, receipt.snapshot, client, op.slug)) !== expected)
+        throw new Error(`${op.slug}: working files differ from the retained restore snapshot; do not acknowledge rebuilt or edited bytes`);
     }
     out.push({ report_id: receipt.report_id, action: receipt.action, requested_at: receipt.requested_at, snapshot: receipt.snapshot });
   }

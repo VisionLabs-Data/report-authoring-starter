@@ -22,7 +22,7 @@ import { readFile, readdir, stat } from "fs/promises";
 import { join } from "path";
 import { execFileSync } from "child_process";
 import { specHash } from "./lib/report-sync-core";
-import { fetchPull, presentReports, deletedReports, lifecycleReceipts, isDeliverySync } from "./lib/pull-lane";
+import { fetchPull, presentReports, deletedReports, deletedSnapshots, lifecycleReceipts, isDeliverySync } from "./lib/pull-lane";
 import "dotenv/config";
 
 /**
@@ -159,6 +159,7 @@ async function main() {
     const pulled = draft ? undefined : await fetchPull(base, apiKey, binding.portalClientId);
     const present = await presentReports(ROOT, slug);
     const deleted = pulled ? deletedReports(pulled, present) : [];
+    const deleted_snapshots = await deletedSnapshots(ROOT, slug, binding.portalClientId, deleted);
     const lifecycle = pulled && isDeliverySync(process.env, commit?.sha) ? await lifecycleReceipts(ROOT, slug, binding.portalClientId, pulled) : [];
     const reports: Array<Record<string, unknown>> = [];
     for (const f of hasReportsDir ? await readdir(reportsDir) : []) {
@@ -222,7 +223,7 @@ async function main() {
         Authorization: `Bearer ${apiKey}`,
         "X-Client-Id": binding.portalClientId,
       },
-      body: JSON.stringify({ client: slug, client_config: clientConfig, reports, deleted, present, lifecycle, ...(commit ? { commit } : {}) }),
+      body: JSON.stringify({ client: slug, client_config: clientConfig, reports, deleted, deleted_snapshots, present, lifecycle, ...(commit ? { commit } : {}) }),
     });
 
     const body = (await res.json().catch(() => ({}))) as {

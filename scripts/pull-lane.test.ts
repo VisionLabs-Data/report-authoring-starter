@@ -105,7 +105,7 @@ test("only publishing main CI can acknowledge lifecycle delivery", () => {
   for (const change of [{ GITHUB_ACTIONS: "false" }, { GITHUB_EVENT_NAME: "pull_request" }, { GITHUB_REF: "refs/heads/feature" }, { GITHUB_SHA: "old" }]) assert.equal(isDeliverySync({ ...env, ...change }, "abc"), false);
 });
 test("sync CLI posts deletions only for missing previously synced reports, never on PR drafts", async t => {
-  const { root } = await fixture(t);
+  const { root, commit } = await fixture(t);
   const starter = join(import.meta.dirname!, "..");
   await mkdir(join(root, "scripts/lib"), { recursive: true });
   for (const file of ["sync.ts", "lib/pull-lane.ts", "lib/report-sync-core.ts"]) await copyFile(join(starter, "scripts", file), join(root, "scripts", file));
@@ -121,8 +121,13 @@ test("sync CLI posts deletions only for missing previously synced reports, never
     writeFileSync('payload.json',init.body); return new Response(JSON.stringify({results:[]}));
   };`);
   const run = (...args: string[]) => execFileSync(process.execPath, ["--import", "tsx", "--import", "./mock.mjs", "scripts/sync.ts", "one", ...args], { cwd: root, encoding: "utf8", env: { ...process.env, REPORTING_SUITE_API_KEY: "test" } });
+  await mkdir(join(root, "clients/one/reports/removed"));
+  await writeFile(join(root, "clients/one/reports/removed.report.json"), JSON.stringify({ ...meta, id: "removed" }));
+  await writeFile(join(root, "clients/one/reports/removed/template.html"), "original"); commit();
+  await rm(join(root, "clients/one/reports/removed.report.json"));
+  await rm(join(root, "clients/one/reports/removed"), { recursive: true }); commit();
   run();
   let payload = JSON.parse(await readFile(join(root, "payload.json"), "utf8"));
-  assert.deepEqual(payload.deleted, ["removed"]); assert.deepEqual(payload.present, ["disabled"]); assert.deepEqual(payload.lifecycle, []);
+  assert.deepEqual(payload.deleted, ["removed"]); assert.equal(payload.deleted_snapshots.removed.files.length, 2); assert.deepEqual(payload.present, ["disabled"]); assert.deepEqual(payload.lifecycle, []);
   run("--draft"); payload = JSON.parse(await readFile(join(root, "payload.json"), "utf8")); assert.deepEqual(payload.deleted, []); assert.deepEqual(payload.lifecycle, []);
 });

@@ -118,18 +118,26 @@ fails. The PR workflow already runs it.
 - **Create:** writes `<slug>.report.json` and the source directory. The gateway supplies
   retained repo metadata, or metadata for a genuinely query-free raw-file report. If it
   cannot supply a valid spec, pull refuses that report rather than inventing queries.
+  Build before syncing: native adoption refuses missing or mismatched built HTML and keeps
+  the existing live report and pending handoff. Ordinary pulls preserve nested assets.
 - **Archive:** removes only `<slug>.report.json`, `<slug>.report.html` and `<slug>/`.
   A recovery receipt under `clients/<client>/.report-lifecycle/<slug>.json` keeps the exact
   original bytes and modes. Commit it with the removal. It contains report source, not
   credentials, and must be treated like the original report files. Shared HTML dependencies,
-  symlinks and changed files against an existing retained snapshot are refused.
+  symlinks and changed files against an existing retained snapshot are refused. Interrupted
+  removal can resume from an exact remaining subset of the receipt, including after a
+  portal retry; changed or additional files are never deleted by a retry.
 - **Restore:** staff request restore in the portal after archive is confirmed. Pull writes
   the retained files back, refusing to overwrite changes. Commit the new receipt too.
 - **Acknowledgement:** pull does not acknowledge anything. Only the main push/manual
   GitHub Actions publishing job sends committed, matching receipts with its sync. Local
   sync, PR drafts and `--force` do not confirm lifecycle delivery. The gateway checks the
   tenant, permission, operation timestamp and inventory, retains the archive in Artifacts,
-  then marks delivery confirmed. A retry is safe. With no connected GitHub App, the CI key
+  then marks delivery confirmed. Restore also checks the actual sync payload and writes
+  restored content and confirmation atomically. Both HEAD and working files must match:
+  if CI rebuilds retained HTML differently, restore stays pending and fails. A source-only
+  snapshot may gain only the canonical build output of its retained source.
+  A retry is safe. With no connected GitHub App, the CI key
   is the authority for this inventory, just as it is for published HTML.
 
 Do not delete recovery receipts until the operation is confirmed. They can remain in git.
@@ -140,8 +148,13 @@ Missing archive history produces a refusal, not an empty restore.
 **Deleting in the repo:** publishing sync fetches prior synced report slugs for this client
 and sends `deleted` only for those whose `.report.json` is now absent. Present-but-disabled,
 never-synced, portal-native and other-client reports are not deletion candidates. PR draft
-syncs send no deletions. Re-adding a repo-deleted report revives it; re-adding files never
-silently undoes a portal archive.
+syncs send no deletions. The sync also retains the complete historical report tree from
+immediately before metadata removal, bound to the same portal client. Source-only commits
+between metadata edits are included. CI checks out full history (`fetch-depth: 0`); in a
+shallow local clone, fetch full history before syncing a deletion. Missing recoverable
+history or a failed Artifacts write refuses the archive. This makes repo-origin deletions
+restorable even without a connected GitHub App. Re-adding a repo-deleted report revives it;
+re-adding files never silently undoes a portal archive.
 
 ## Continuous sync (GitHub Actions)
 
@@ -169,7 +182,8 @@ Deploy the compatible gateway first, then update this template and existing agen
 Existing forks are not updated automatically. Copy `scripts/pull.ts`, `scripts/sync.ts`,
 `scripts/lib/pull-lane.ts` and the two vendored helpers together. Keep your client bindings
 and secrets. Old starter versions still sync with the new gateway, but do not consume
-lifecycle operations or detect deleted reports.
+lifecycle operations or detect deleted reports. Custom clients that already send `deleted`
+must now also send `deleted_snapshots`; missing recovery files refuse the archive.
 
 `report-sync-core.ts` comes from reporting-suite's `packages/report-sync-core/src/index.ts`.
 `report-builder.ts` comes from `reports-service/src/lib/report-builder.ts`. Both are exact
