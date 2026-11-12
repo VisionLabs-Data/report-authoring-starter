@@ -17,7 +17,7 @@
  */
 import { readdir } from "fs/promises";
 import { readFile } from "fs/promises";
-import { join } from "path";
+import { join, sep } from "path";
 
 const bad: string[] = [];
 let checked = 0;
@@ -62,8 +62,20 @@ if (bad.length > 0) {
 }
 
 if (checked === 0) {
-    console.error("no reports found — the walk is broken, not the corpus");
-    process.exit(1);
+    // Zero reports is a real state: a new agency's repo before its first report, or one
+    // that removed example-client first. Failing it stopped that repo's CI before its
+    // first sync (fresh-agency run, 2026-11-12). The guard this replaces caught a broken
+    // walk, so keep that half: count the files a second, independent way, and fail only
+    // when that count finds reports the walk above did not.
+    const listed = (await readdir("clients", { recursive: true }))
+        .map((p) => String(p).split(sep).join("/"))
+        .filter((p) => /^[^/]+\/reports\/[^/]+\.report\.json$/.test(p));
+    if (listed.length > 0) {
+        console.error(`no reports checked, but ${listed.length} exist — the walk is broken, not the corpus`);
+        process.exit(1);
+    }
+    console.log("No reports yet — nothing to check.");
+    process.exit(0);
 }
 console.log(`ALL PASS — every dotted source_tables entry in ${checked} reports is project.dataset.table`);
 process.exit(0);
