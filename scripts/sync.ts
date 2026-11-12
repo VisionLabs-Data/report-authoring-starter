@@ -14,7 +14,7 @@
  *   npm run sync -- acme-co            # one client
  *   npm run sync -- acme-co --draft
  *
- * Requires .env: REPORTING_SUITE_API_KEY (agency API key with reports:read + reports:write).
+ * Requires .env: REPORTING_SUITE_API_KEY (agency key with reports:read/write/publish/archive).
  * Client mapping + portal URL live in portal.config.json.
  */
 
@@ -22,6 +22,7 @@ import { readFile, readdir, stat } from "fs/promises";
 import { join } from "path";
 import { execFileSync } from "child_process";
 import { specHash } from "./lib/report-sync-core";
+import { fetchPull, presentReports, deletedReports, lifecycleReceipts, isDeliverySync } from "./lib/pull-lane";
 import "dotenv/config";
 
 /**
@@ -113,7 +114,7 @@ async function main() {
       );
       process.exit(0);
     }
-    console.error(`Missing ${portalCfg.apiKeyEnv || "REPORTING_SUITE_API_KEY"} — set it in .env (agency API key with reports:write).`);
+    console.error(`Missing ${portalCfg.apiKeyEnv || "REPORTING_SUITE_API_KEY"} — set it in .env (agency key with reports:read/write/publish/archive).`);
     process.exit(1);
   }
   const base = portalCfg.portalApiUrl.replace(/\/+$/, "");
@@ -155,6 +156,10 @@ async function main() {
     const hasReportsDir = await exists(reportsDir);
     if (!hasReportsDir) console.log(`[info] ${slug}: no reports/ yet — registering the client only`);
 
+    const pulled = draft ? undefined : await fetchPull(base, apiKey, binding.portalClientId);
+    const present = await presentReports(ROOT, slug);
+    const deleted = pulled ? deletedReports(pulled, present) : [];
+    const lifecycle = pulled && isDeliverySync(process.env, commit?.sha) ? await lifecycleReceipts(ROOT, slug, binding.portalClientId, pulled) : [];
     const reports: Array<Record<string, unknown>> = [];
     for (const f of hasReportsDir ? await readdir(reportsDir) : []) {
       if (!f.endsWith(".report.json")) continue;
@@ -204,7 +209,7 @@ async function main() {
 
     // Zero reports still POSTs — that request is what registers the client (see above).
     // Without a client.config.json there is genuinely nothing to send, so skip that.
-    if (reports.length === 0 && Object.keys(clientConfig).length === 0) {
+    if (reports.length === 0 && deleted.length === 0 && lifecycle.length === 0 && Object.keys(clientConfig).length === 0) {
       console.log(`[skip] ${slug}: no reports and no client.config.json — nothing to send`);
       continue;
     }
@@ -217,7 +222,7 @@ async function main() {
         Authorization: `Bearer ${apiKey}`,
         "X-Client-Id": binding.portalClientId,
       },
-      body: JSON.stringify({ client: slug, client_config: clientConfig, reports, ...(commit ? { commit } : {}) }),
+      body: JSON.stringify({ client: slug, client_config: clientConfig, reports, deleted, present, lifecycle, ...(commit ? { commit } : {}) }),
     });
 
     const body = (await res.json().catch(() => ({}))) as {

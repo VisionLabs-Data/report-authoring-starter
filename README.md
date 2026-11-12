@@ -14,8 +14,8 @@ connects the repo, creates the key, and writes `portal.config.json` for you. By 
    on your GitHub account, then pick this repo. From then on, edits made in the Studio
    (and reports built there) are committed straight into this repo by `reporting-portal[bot]`,
    and CI publishes them. Without this, Studio edits wait in a queue for `npm run pull`.
-2. **API key.** Admin → API Keys → an **agency-scoped** key with **Reports** (read + write)
-   and **Clients** (write). One key, three jobs: the MCP connection (`.mcp.json`), the local
+2. **API key.** Admin → Onboarding → Reports → **Create key** grants an agency key with
+   `reports:read`, `reports:write`, `reports:publish`, `reports:archive`, and `clients:write`. One key, three jobs: the MCP connection (`.mcp.json`), the local
    `npm run sync` / `npm run pull`, and CI. It is shown once.
 3. **Configure.** `cp .env.example .env` and paste the key into `REPORTING_SUITE_API_KEY`.
    The portal URL is already wired in `.mcp.json` and `portal.config.json`. Never commit `.env`.
@@ -49,23 +49,21 @@ These are **metadata only** — BigQuery/PostHog/AI credentials and branding are
 portal admin, and `clients:write` is restricted to agency-scoped keys. Once a client has its
 BigQuery integration configured in the portal, its reports can query live data.
 
-## Scopes: how `reports:read` / `reports:write` work
+## Scopes for build, sync and pull
 
 The one key in your `.env` powers **both** the MCP connection (`.mcp.json`) and the sync
-script (`scripts/sync.ts`) — so it needs the **Reports capability at read + write**:
+script (`scripts/sync.ts`). Publishing and archiving need separate explicit grants:
 
 | Scope | Unlocks |
 |-------|---------|
 | `reports:read` | The authoring reads — `list_components`, `get_client_schema`, `validate_query` — plus `list_reports`. This is what Claude Code uses to plan against the client's real schema and dry-run queries before you build. |
-| `reports:write` | Saving/publishing — `save_report` over MCP and `POST /v1/report-authoring/sync` from `npm run sync`. Implies `reports:read`, so granting write alone is enough for the whole loop. |
+| `reports:write` | Save a draft or run draft sync. It does not grant publishing or archiving. |
+| `reports:publish` | Publish reports through sync, MCP or HTTP. Never implicitly granted by write. |
+| `reports:archive` | Archive reports and consume queued archive/restore operations. Restore requires an agency key. Never implicitly granted by write. |
 
-**Why the key must be agency-scoped.** Scopes say *what* you can touch; the key's tier
-decides *publish vs draft*:
-
-- **Agency-scoped key (what this repo uses) → trusted.** `npm run sync` publishes;
-  `save_report` may publish. This is why setup step 1 says agency-scoped.
-- **Client-scoped key → draft-only**, even with `reports:write`, and only if that client
-  has a guardrails policy configured. It can propose reports but never make them live.
+**This repo needs an agency-scoped key.** The sync route rejects client-scoped keys.
+The explicit scopes and the key's run-as user's permissions still apply. A read-only or
+draft-only key receives no lifecycle operations or deletion candidates.
 
 `reports:write` is **staff-grantable only** (not client self-serve) — creating the key
 this repo needs is an agency-admin action in the portal.
@@ -107,16 +105,43 @@ and marks the report as ahead of the repo; nothing changes for the client until 
 produces a new build.
 
 ```bash
-npm run pull                  # write pending Studio edits into clients/*/reports/*/
-git diff                      # review — this is the point of the round trip
-npm run build && npm run sync # publish them
+npm run pull                  # apply edits, creates and queued archive/restore work
+git diff                      # review metadata, source, removals AND recovery receipts
+git add clients && git commit # keep clients/*/.report-lifecycle/*.json with the changes
+# Push or merge to main. Its CI build + sync publishes and confirms delivery.
 ```
 
-`npm run pull -- --check` writes nothing and exits non-zero if anything is pending —
-wire it into CI to catch a portal edit that never made it back to git.
+`npm run pull -- --check` writes nothing. It compares the checkout to the queued bytes
+and lifecycle operations, so applied-but-not-yet-synced work passes and unapplied work
+fails. The PR workflow already runs it.
 
-There's no acknowledgement to send: the next `npm run sync` stamps the report and it
-drops off the pending list, so a failed pull is safe to re-run.
+- **Create:** writes `<slug>.report.json` and the source directory. The gateway supplies
+  retained repo metadata, or metadata for a genuinely query-free raw-file report. If it
+  cannot supply a valid spec, pull refuses that report rather than inventing queries.
+- **Archive:** removes only `<slug>.report.json`, `<slug>.report.html` and `<slug>/`.
+  A recovery receipt under `clients/<client>/.report-lifecycle/<slug>.json` keeps the exact
+  original bytes and modes. Commit it with the removal. It contains report source, not
+  credentials, and must be treated like the original report files. Shared HTML dependencies,
+  symlinks and changed files against an existing retained snapshot are refused.
+- **Restore:** staff request restore in the portal after archive is confirmed. Pull writes
+  the retained files back, refusing to overwrite changes. Commit the new receipt too.
+- **Acknowledgement:** pull does not acknowledge anything. Only the main push/manual
+  GitHub Actions publishing job sends committed, matching receipts with its sync. Local
+  sync, PR drafts and `--force` do not confirm lifecycle delivery. The gateway checks the
+  tenant, permission, operation timestamp and inventory, retains the archive in Artifacts,
+  then marks delivery confirmed. A retry is safe. With no connected GitHub App, the CI key
+  is the authority for this inventory, just as it is for published HTML.
+
+Do not delete recovery receipts until the operation is confirmed. They can remain in git.
+The shipped workflow and delivery check target `main`; if you rename the default branch,
+update both `.github/workflows/sync.yml` and `isDeliverySync` in `scripts/lib/pull-lane.ts`.
+Missing archive history produces a refusal, not an empty restore.
+
+**Deleting in the repo:** publishing sync fetches prior synced report slugs for this client
+and sends `deleted` only for those whose `.report.json` is now absent. Present-but-disabled,
+never-synced, portal-native and other-client reports are not deletion candidates. PR draft
+syncs send no deletions. Re-adding a repo-deleted report revives it; re-adding files never
+silently undoes a portal archive.
 
 ## Continuous sync (GitHub Actions)
 
@@ -131,15 +156,26 @@ drops off the pending list, so a failed pull is safe to re-run.
 Two things to set up on GitHub (once):
 
 1. **Secret** — `Settings → Secrets and variables → Actions` → add
-   `REPORTING_SUITE_API_KEY` (your agency key, `reports:read` + `reports:write`).
-2. **Approval gate** — `Settings → Environments` → create **`production`** and add
-   required reviewers. The publish job is pinned to it, so a merge to `main` **waits
-   for approval** before anything goes live. Delete the `environment:` line in the
-   workflow to publish automatically instead.
+   `REPORTING_SUITE_API_KEY` (your agency key with read, write, publish and archive grants).
+2. **Optional approval gate** — if your GitHub plan supports required environment
+   reviewers, configure a protected `production` environment and add
+   `environment: production` to the publish job. The shipped workflow has no approval
+   gate and publishes automatically on main. An unprotected environment does not
+   require approval. Per-report `portal.status: "draft"` keeps unfinished reports hidden.
 
-Push-to-publish is convenient but easy to fire by accident, which is why publishing
-sits behind the approval gate and per-report `portal.status` (below) — a report you're
-not ready to ship never goes live just because it landed on `main`.
+## Updating this starter
+
+Deploy the compatible gateway first, then update this template and existing agency forks.
+Existing forks are not updated automatically. Copy `scripts/pull.ts`, `scripts/sync.ts`,
+`scripts/lib/pull-lane.ts` and the two vendored helpers together. Keep your client bindings
+and secrets. Old starter versions still sync with the new gateway, but do not consume
+lifecycle operations or detect deleted reports.
+
+`report-sync-core.ts` comes from reporting-suite's `packages/report-sync-core/src/index.ts`.
+`report-builder.ts` comes from `reports-service/src/lib/report-builder.ts`. Both are exact
+copies. In a reporting-suite checkout, run `node scripts/check-starter-vendor.mjs <starter-path>`
+to verify them. Its CI pins their source hashes so a source change requires re-vendoring.
+`npm test` runs offline temp-directory and mocked-HTTP tests, also included in `npm run check`.
 
 ## What's in the box
 

@@ -1,16 +1,4 @@
 /**
- * ┌─────────────────────────────────────────────────────────────────────────┐
- * │ VENDORED FILE — DO NOT EDIT BY HAND.                                       │
- * │ Copied verbatim from the platform package `report-sync-core`              │
- * │ (vision-labs-reporting-suite/packages/report-sync-core/src/index.ts).     │
- * │                                                                           │
- * │ `specHash` MUST stay byte-identical to the platform's copy: the portal's  │
- * │ /v1/report-authoring/sync conflict detection compares this hash against   │
- * │ the server's. If they drift, every sync is misread as a conflict (or an   │
- * │ edit is silently clobbered). When the platform package changes, re-vendor │
- * │ this whole file — do not patch it locally.                                │
- * └─────────────────────────────────────────────────────────────────────────┘
- *
  * Report bi-directional sync: content fingerprinting + conflict detection.
  *
  * The single source of truth for both sides that reconcile reports into Postgres:

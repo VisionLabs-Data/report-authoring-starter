@@ -11,7 +11,7 @@ name: Sync reports
 #
 # Setup (once, in the repo on GitHub):
 #  1. Settings → Secrets and variables → Actions → new secret
-#     REPORTING_SUITE_API_KEY = your agency key (reports:read + reports:write).
+#     REPORTING_SUITE_API_KEY = your agency key (reports:read, reports:write, reports:publish, reports:archive).
 #
 # What gates a publish:
 #   Each report's own `portal.status: "draft"` in its .report.json. It survives a
@@ -58,7 +58,7 @@ jobs:
       # repo yet. The sync below would otherwise overwrite their edit with this
       # branch's older copy — silently, and the portal has no other copy of it.
       # Clear it with `npm run pull`, then commit what it writes.
-      - name: Check for unpulled Studio edits
+      - name: Check for unapplied Studio edits and lifecycle operations
         run: npm run pull -- --check
         env:
           REPORTING_SUITE_API_KEY: ${{ secrets.REPORTING_SUITE_API_KEY }}
