@@ -58,52 +58,6 @@ export function contentHash(html: string | null | undefined, reportQueries?: str
 }
 
 /**
- * Lift a promoted report's ReportSpec to the key the editors actually read.
- *
- * The two sides disagree on where the spec lives, and nothing reconciled them:
- *   - the portal composes `report_meta.report_spec` (authoring.ts, and every reader
- *     — re-edit PATCH, promote-source, the in-report chat's component summary —
- *     looks there);
- *   - the promoted `.report.json` committed to the monorepo puts it at
- *     `authoring.spec` (buildPromotedReportJson).
- * So a report promoted to the repo and then synced back down landed with its spec
- * in a place no editor looks: it read as spec-less, `save_report` would author a
- * fresh spec over it, and a re-promote couldn't find one at all. The round trip
- * worked exactly once, in one direction.
- *
- * Idempotent, and never overwrites an existing `report_spec` — the portal's own
- * value is the more specific one. Reports genuinely written by hand in the repo
- * have no spec on either key and are returned untouched: they aren't
- * spec-authored, and pretending otherwise is what would destroy them.
- */
-export function normalizeReportMeta<T>(meta: T): T {
-    if (!meta || typeof meta !== "object" || Array.isArray(meta)) return meta;
-    const m = meta as Record<string, unknown>;
-    if (m.report_spec !== undefined && m.report_spec !== null) return meta;
-
-    const authoring = m.authoring;
-    if (!authoring || typeof authoring !== "object" || Array.isArray(authoring)) return meta;
-    const spec = (authoring as Record<string, unknown>).spec;
-    if (!spec || typeof spec !== "object" || Array.isArray(spec)) return meta;
-
-    return { ...m, report_spec: spec } as T;
-}
-
-/** As {@link normalizeReportMeta}, for the JSON-string form the sync passes around.
- *  Unparseable input is returned as-is — a malformed meta is the caller's problem to
- *  surface, not something to swallow by emitting `null`. */
-export function normalizeReportMetaJson(json: string | null | undefined): string | null | undefined {
-    if (typeof json !== "string" || json.length === 0) return json;
-    try {
-        const parsed = JSON.parse(json);
-        const normalized = normalizeReportMeta(parsed);
-        return normalized === parsed ? json : JSON.stringify(normalized);
-    } catch {
-        return json;
-    }
-}
-
-/**
  * A report's SOURCE as stored in `reports.source_files`: a flat filename→contents
  * map. Split-file reports carry `template.html` / `styles.css` / `NN-*.js`; a
  * monolithic report carries one `<slug>.report.html`; headless reports carry none.
