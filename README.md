@@ -227,11 +227,41 @@ Two things to set up on GitHub (once):
 
 ## Updating this starter
 
-Deploy the compatible gateway first, then update this template and existing agency forks.
-Existing forks are not updated automatically. Copy `scripts/pull.ts`, `scripts/sync.ts`,
-`scripts/lib/pull-lane.ts` and the two vendored helpers together. Keep your client bindings
-and secrets. Old starter versions still sync with the new gateway, but do not consume
-lifecycle operations or detect deleted reports. Custom clients that already send `deleted`
+Your repo is a copy of the starter, and nothing updates that copy on its own. To bring the
+starter-owned files (scripts, the vendored `scripts/lib/*` helpers, CI workflows, skills)
+up to the latest starter:
+
+```bash
+npm run update-starter -- --dry-run   # list what would change; writes nothing
+npm run update-starter                # apply it
+git diff                              # review, then: npm install (if it says so), npm run check
+git add -A && git commit -m "Update starter"
+```
+
+- **What it touches:** exactly the files in the starter's `starter.manifest.json`, plus your
+  `package.json` — where it only sets the starter's own `scripts` / `dependencies` /
+  `devDependencies` / `engines` keys and keeps anything you added. It **never** touches
+  `clients/**`, `portal.config.json`, `.env`, `README.md`, `CLAUDE.md` or `.mcp.json`, and
+  refuses a manifest that names any of them. Files the starter retired are deleted.
+- **Clean tree first.** It refuses if you have uncommitted changes, so the update is its own
+  reviewable diff (`--force` overrides). If you had edited a starter-owned script, `git diff`
+  shows your edit being replaced; re-apply it or keep yours with `git checkout -- <file>`.
+- **Version record.** The applied starter commit is written to `.starter-version`. Commit it.
+- **Options:** `--ref <branch|tag|sha>` (default: the starter's default branch),
+  `--repo <owner/name>`, `--source <dir>` (a local starter checkout). The starter is public;
+  `GITHUB_TOKEN`, `GH_TOKEN` or a logged-in `gh` are used when present.
+- **Repos older than this script** (made before 2026-12) don't have it yet. Fetch it once,
+  then run it — the downloaded file alone does not count as a dirty tree:
+
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/VisionLabs-Data/report-authoring-starter/main/scripts/update-starter.ts -o scripts/update-starter.ts
+  npx tsx scripts/update-starter.ts --dry-run
+  npx tsx scripts/update-starter.ts
+  ```
+
+When the starter changes alongside the portal, deploy the compatible gateway first, then
+update this template, then the agency forks. Old starter versions still sync with the new
+gateway, but do not consume lifecycle operations or detect deleted reports. Custom clients that already send `deleted`
 must now also send `deleted_snapshots`; missing recovery files refuse the archive.
 
 `report-sync-core.ts` comes from reporting-suite's `packages/report-sync-core/src/index.ts`.
@@ -244,6 +274,8 @@ to verify them. Its CI pins their source hashes so a source change requires re-v
 
 - `clients/example-client/` — a working example report to copy from
 - `scripts/build-reports.ts` / `scripts/sync.ts` — the whole toolchain (no server to run)
+- `scripts/update-starter.ts` + `starter.manifest.json` — `npm run update-starter` pulls
+  the latest starter-owned files into this repo (see **Updating this starter**)
 - `.claude/skills/` — the authoring skills: **report-planner**, **report-builder**
   (split-file + runtime reference), **dataviz**, **authoring-workflow**, and
   **dataform-pipeline** (the modelling layer)

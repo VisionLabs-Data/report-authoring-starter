@@ -1,0 +1,32 @@
+{
+  "$comment": "Files `npm run update-starter` owns. `files` are overwritten wholesale from the starter; `merge` is package.json, where only the starter's own scripts/dependencies/engines keys are set and everything else you added is kept; `retired` are starter files since removed, deleted if present. Nothing under clients/, portal.config.json, .env*, README.md, CLAUDE.md or .mcp.json is ever listed — update-starter refuses a manifest that names a protected path. When you add a starter-owned file, add it here.",
+  "files": [
+    ".claude/skills/authoring-workflow/SKILL.md",
+    ".claude/skills/dataform-pipeline/SKILL.md",
+    ".claude/skills/dataviz/SKILL.md",
+    ".claude/skills/report-builder/SKILL.md",
+    ".claude/skills/report-planner/SKILL.md",
+    ".env.example",
+    ".github/workflows/dataform-compile.yml",
+    ".github/workflows/sync.yml",
+    "scripts/build-reports.ts",
+    "scripts/check-source-tables.test.ts",
+    "scripts/check-source-tables.ts",
+    "scripts/dataform-gcp-client.sh",
+    "scripts/dataform-gcp-setup.sh",
+    "scripts/dataform-sync.sh",
+    "scripts/lib/pull-lane.ts",
+    "scripts/lib/report-builder.ts",
+    "scripts/lib/report-sync-core.ts",
+    "scripts/metric-drift-audit.ts",
+    "scripts/pull-lane.test.ts",
+    "scripts/pull-review.test.ts",
+    "scripts/pull.ts",
+    "scripts/sync.ts",
+    "scripts/update-starter.test.ts",
+    "scripts/update-starter.ts",
+    "starter.manifest.json"
+  ],
+  "merge": ["package.json"],
+  "retired": []
+}

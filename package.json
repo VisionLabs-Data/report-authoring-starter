@@ -11,7 +11,8 @@
     "pull": "tsx scripts/pull.ts",
     "dataform:sync": "bash scripts/dataform-sync.sh",
     "check": "tsx scripts/check-source-tables.ts && npm test",
-    "test": "tsx --test scripts/*.test.ts"
+    "test": "tsx --test scripts/*.test.ts",
+    "update-starter": "tsx scripts/update-starter.ts"
   },
   "dependencies": {
     "dotenv": "^16.4.5",
