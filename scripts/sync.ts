@@ -22,7 +22,7 @@ import { readFile, readdir, stat } from "fs/promises";
 import { existsSync } from "fs";
 import { join } from "path";
 import { execFileSync } from "child_process";
-import { specHash } from "./lib/report-sync-core";
+import { reportVisibleInPortal, specHash } from "./lib/report-sync-core";
 import { fetchPull, presentReports, deletedReports, deletedSnapshots, lifecycleReceipts, isDeliverySync } from "./lib/pull-lane";
 import "dotenv/config";
 
@@ -68,7 +68,7 @@ interface ReportMeta {
   source_tables?: string[];
   html_source?: string;
   queries?: Record<string, { sql: string; cache_ttl?: string }>;
-  portal?: { sync?: boolean; category?: string; status?: "draft" | "published" } | null;
+  portal?: { sync?: boolean; category?: string; status?: "draft" | "published"; visible_in_portal?: boolean } | null;
   [k: string]: unknown;
 }
 
@@ -197,6 +197,9 @@ async function main() {
         // e.g. CI on a PR). So a report you're not ready to ship sets
         // `portal.status: "draft"` and stays a draft even on a publish run.
         status: draft ? "draft" : (meta.portal?.status ?? "published"),
+        // `portal.visible_in_portal: false` publishes the report hidden from the client's portal list. Null (the
+        // field absent) leaves the portal's own visibility setting alone, so existing reports sync as before.
+        visible_in_portal: reportVisibleInPortal(meta),
         report_type: "other",
         bigquery_tables: meta.source_tables ?? [],
         report_meta: meta,

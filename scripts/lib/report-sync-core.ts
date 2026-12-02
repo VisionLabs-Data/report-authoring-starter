@@ -262,3 +262,22 @@ export function decideStageConflict(input: StageConflictInput): { action: "stage
     if (!seededHash) return { action: "stage" };
     return seededHash === liveHash ? { action: "stage" } : { action: "conflict" };
 }
+
+/**
+ * A report's portal visibility as its `.report.json` states it (`portal.visible_in_portal`), or null when the file
+ * says nothing. Accepts the parsed file or its JSON text (the monorepo webhook lane carries it as text).
+ *
+ * Null means "leave visibility as it is": a new row is visible (the column default), and an existing row keeps
+ * whatever staff set in the portal. Only an explicit boolean in the file moves it, so every report that never
+ * mentions the field syncs exactly as before. The sync endpoint, the webhook lane and the starter all read the
+ * field through this one function so a hidden report cannot be ignored by one of them again.
+ */
+export function reportVisibleInPortal(meta: unknown): boolean | null {
+    let parsed = meta;
+    if (typeof meta === "string") {
+        try { parsed = JSON.parse(meta); } catch { return null; }
+    }
+    const portal = parsed && typeof parsed === "object" ? (parsed as { portal?: unknown }).portal : undefined;
+    const visible = portal && typeof portal === "object" ? (portal as { visible_in_portal?: unknown }).visible_in_portal : undefined;
+    return typeof visible === "boolean" ? visible : null;
+}

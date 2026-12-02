@@ -283,6 +283,7 @@ Field reference:
 - **`portal.sync`**: must be `true` or the sync skips the report entirely
 - **`portal.status`**: `"published"` (default) or `"draft"`. A draft syncs but stays hidden from the client (preview-only), even on a publish run / merge to `main` — use it while a report is in progress. The `--draft` sync flag globally overrides this.
 - **`portal.category`**: portal category grouping (e.g., "Analytics", "Performance", "Attribution", "Funnels")
+- **`portal.visible_in_portal`** (optional): `false` publishes the report but hides it from the client's portal list; `true` lists it. Omit it to keep the portal's own setting.
 
 ### 5. Create the Report HTML
 

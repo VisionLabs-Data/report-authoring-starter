@@ -298,6 +298,8 @@ to verify them. Its CI pins their source hashes so a source change requires re-v
   while a report is still in progress, flip to `"published"` when it's ready. The `--draft`
   sync flag is a global override that forces every report to draft regardless.
 - `portal.category` — optional grouping label in the portal.
+- `portal.visible_in_portal` — optional. `false` publishes the report but leaves it out of the
+  client's portal list; `true` lists it. Leave it out to keep whatever the portal has set.
 
 `clients/{slug}/reports/{id}/` — your freehand source: `template.html` (body HTML),
 `styles.css`, `01-*.js`. The platform wraps it with the base design system, Chart.js,
