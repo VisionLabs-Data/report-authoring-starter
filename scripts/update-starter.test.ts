@@ -1,6 +1,6 @@
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, statSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, statSync, renameSync, symlinkSync, linkSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -8,8 +8,12 @@ import { spawnSync } from "node:child_process";
 const script = resolve("scripts/update-starter.ts");
 const tsx = resolve("node_modules/.bin/tsx");
 
+const fixtures: string[] = [];
+after(() => { for (const dir of fixtures) rmSync(dir, { recursive: true, force: true }); });
+
 function tree(files: Record<string, string>) {
-  const dir = mkdtempSync(join(tmpdir(), "update-starter-"));
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "update-starter-test-"));
+  fixtures.push(dir);
   for (const [p, body] of Object.entries(files)) {
     mkdirSync(dirname(join(dir, p)), { recursive: true });
     writeFileSync(join(dir, p), body);
@@ -99,14 +103,76 @@ test("a dirty working tree is refused unless --force", () => {
   assert.equal(readFileSync(join(a, "scripts/sync.ts"), "utf8"), "new sync");
 });
 
-test("a manifest naming a protected path is refused before anything is written", () => {
-  for (const p of ["clients/acme/reports/r.report.json", "portal.config.json", ".env", "../escape"]) {
+test("protected names, files outside starter-owned locations and non-canonical paths are refused", () => {
+  for (const p of ["clients/acme/reports/r.report.json", "ClIeNtS/acme/x", "PORTAL.CONFIG.JSON", ".ENV", "agency.txt", ".github/CODEOWNERS", "..", "../escape", "scripts/../portal.config.json", "scripts//x", "scripts/./x", "scripts\\x", "/scripts/x"]) {
     const s = starter({ "scripts/sync.ts": "new sync" }, ["scripts/sync.ts", p]);
     const a = agency();
     const r = run(a, "--source", s);
     assert.equal(r.code, 1, `${p}: ${r.out}`);
     assert.match(r.out, /Refusing/);
     assert.equal(readFileSync(join(a, "scripts/sync.ts"), "utf8"), "old sync");
+  }
+});
+
+test("case aliases in the manifest are refused before anything is written", () => {
+  const s = starter({ "scripts/sync.ts": "new sync" }, ["scripts/sync.ts", "scripts/SYNC.ts"]);
+  const a = agency();
+  const r = run(a, "--source", s, "--force");
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /overlapping paths/);
+  assert.equal(readFileSync(join(a, "scripts/sync.ts"), "utf8"), "old sync");
+});
+
+test("a destination scripts symlink cannot redirect writes into a client's reports", () => {
+  const s = starter({ "scripts/r.report.json": "overwrite" });
+  const a = agency();
+  renameSync(join(a, "scripts"), join(a, "old-scripts"));
+  symlinkSync("clients/acme/reports", join(a, "scripts"), "dir");
+  const r = run(a, "--source", s, "--force");
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /scripts is a symlink/);
+  assert.equal(readFileSync(join(a, "clients/acme/reports/r.report.json"), "utf8"), "{\"mine\":true}");
+  assert.equal(existsSync(join(a, ".starter-version")), false);
+});
+
+test("destination leaf symlinks, including metadata and retired paths, refuse the entire update", () => {
+  for (const path of ["scripts/run.ts", "scripts/gone.ts", ".starter-version", "starter.manifest.json", "package.json"]) {
+    const s = starter({ "scripts/sync.ts": "new sync", "scripts/run.ts": "new" }, undefined, { retired: ["scripts/gone.ts"] });
+    const a = agency();
+    rmSync(join(a, path), { force: true });
+    symlinkSync(join(a, "portal.config.json"), join(a, path));
+    const r = run(a, "--source", s, "--force");
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /is a symlink/);
+    assert.equal(readFileSync(join(a, "scripts/sync.ts"), "utf8"), "old sync");
+    assert.equal(readFileSync(join(a, "portal.config.json"), "utf8"), "{\"mine\":true}");
+  }
+});
+
+test("a hard-linked destination cannot overwrite an agency file by another name", () => {
+  const s = starter({ "scripts/sync.ts": "new sync", "scripts/run.ts": "new" });
+  const a = agency();
+  linkSync(join(a, "portal.config.json"), join(a, "scripts/run.ts"));
+  const r = run(a, "--source", s, "--force");
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /is a hard-linked file/);
+  assert.equal(readFileSync(join(a, "scripts/sync.ts"), "utf8"), "old sync");
+  assert.equal(readFileSync(join(a, "portal.config.json"), "utf8"), "{\"mine\":true}");
+});
+
+test("source symlinks are refused at the root, in directories, and for files and metadata", () => {
+  for (const path of ["scripts/lib", "scripts/lib/new.ts", "starter.manifest.json", "package.json", "."]) {
+    const s = starter({ "scripts/sync.ts": "new sync", "scripts/lib/new.ts": "new" });
+    const a = agency();
+    const original = path === "." ? s : join(s, path);
+    const moved = join(tree({}), "original");
+    renameSync(original, moved);
+    symlinkSync(moved, original, path === "." || path === "scripts/lib" ? "dir" : "file");
+    const r = run(a, "--source", s, "--force");
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /is a symlink/);
+    assert.equal(readFileSync(join(a, "scripts/sync.ts"), "utf8"), "old sync");
+    assert.equal(existsSync(join(a, ".starter-version")), false);
   }
 });
 

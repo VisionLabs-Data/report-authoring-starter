@@ -21,26 +21,21 @@
  * in .starter-version — commit it with the update.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync, statSync, chmodSync, mkdirSync, rmSync, readdirSync } from "node:fs";
+import { lstatSync, mkdtempSync, readFileSync, writeFileSync, chmodSync, mkdirSync, rmSync, readdirSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, normalize, isAbsolute } from "node:path";
+import { dirname, join, parse, resolve, sep } from "node:path";
 
 const DEFAULT_REPO = "VisionLabs-Data/report-authoring-starter";
 const VERSION_FILE = ".starter-version";
 const MANIFEST = "starter.manifest.json";
 
-/** Paths no manifest may name. Checked against the manifest being applied, every run. */
-const PROTECTED: RegExp[] = [
-  /^clients(\/|$)/,
-  /^portal\.config\.json$/,
-  /^\.env(?!\.example$)/,
-  /^README\.md$/,
-  /^CLAUDE\.md$/,
-  /^\.mcp\.json$/,
-  /^\.starter-version$/,
-  /^\.git(\/|$)/,
-  /^node_modules(\/|$)/,
-  /^package-lock\.json$/,
+/** Of the root files, only these may be copied as-is. All other root names (in any case)
+ * are forbidden, except package.json in the merge list. */
+const OWNED = [
+  /^(\.env\.example|starter\.manifest\.json)$/,
+  /^scripts\/.+$/,
+  /^\.github\/workflows\/[^/]+\.ya?ml$/,
+  /^\.claude\/skills\/[^/]+\/.+$/,
 ];
 
 type Manifest = { files: string[]; merge?: string[]; retired?: string[] };
@@ -51,8 +46,36 @@ function arg(name: string): string | undefined {
 }
 const has = (name: string) => process.argv.includes(name);
 function die(msg: string): never {
-  console.error(msg);
-  process.exit(1);
+  throw new Error(msg);
+}
+
+function inspectPath(root: string, parts: string[], kind: "file" | "directory") {
+  let path = root;
+  for (let i = 0; i < parts.length; i++) {
+    path = join(path, parts[i]);
+    const entry = lstatSync(path, { throwIfNoEntry: false });
+    if (!entry) return undefined;
+    if (entry.isSymbolicLink()) die(`Refusing: ${path} is a symlink.`);
+    if (i < parts.length - 1 || kind === "directory") {
+      if (!entry.isDirectory()) die(`Refusing: ${path} is not a directory.`);
+    } else {
+      if (!entry.isFile()) die(`Refusing: ${path} is not a regular file.`);
+      if (entry.nlink > 1) die(`Refusing: ${path} is a hard-linked file.`);
+      return entry;
+    }
+  }
+  return lstatSync(path, { throwIfNoEntry: false });
+}
+
+function requireDirectory(path: string) {
+  const { root } = parse(path);
+  if (!inspectPath(root, path.slice(root.length).split(sep).filter(Boolean), "directory")) {
+    die(`Refusing: ${path} is not a directory.`);
+  }
+}
+
+function inspectFile(root: string, path: string) {
+  return inspectPath(root, path.split("/"), "file");
 }
 
 const dryRun = has("--dry-run");
@@ -62,20 +85,22 @@ const refArg = arg("--ref");
 const sourceArg = arg("--source");
 const ROOT = process.cwd();
 
-if (!existsSync(join(ROOT, "package.json"))) die(`No package.json in ${ROOT} — run this from your repo root.`);
-
 /** Porcelain lines, minus this script itself freshly downloaded (how an older repo bootstraps). */
 function dirty(porcelain: string): string {
   return porcelain.split("\n").filter((l) => l.trim() && l !== "?? scripts/update-starter.ts").join("\n");
 }
 
 // ── 1. Clean tree. The update is reviewed as a git diff, so it must not mix with yours.
-const status = spawnSync("git", ["status", "--porcelain"], { cwd: ROOT, encoding: "utf8" });
-if (status.status !== 0) {
-  if (!force && !dryRun) die("Not a git repository (or git is missing), so the update could not be reviewed or undone. Re-run with --force to apply anyway.");
-} else if (dirty(status.stdout) && !dryRun) {
-  if (!force) die(`Your working tree has uncommitted changes:\n${dirty(status.stdout)}\nCommit or stash them first, so the update is its own reviewable diff — or re-run with --force.`);
-  console.warn("Working tree is dirty; continuing because of --force.");
+function checkWorkingTree() {
+  requireDirectory(ROOT);
+  if (!inspectFile(ROOT, "package.json")) die(`No package.json in ${ROOT} — run this from your repo root.`);
+  const status = spawnSync("git", ["status", "--porcelain"], { cwd: ROOT, encoding: "utf8" });
+  if (status.status !== 0) {
+    if (!force && !dryRun) die("Not a git repository (or git is missing), so the update could not be reviewed or undone. Re-run with --force to apply anyway.");
+  } else if (dirty(status.stdout) && !dryRun) {
+    if (!force) die(`Your working tree has uncommitted changes:\n${dirty(status.stdout)}\nCommit or stash them first, so the update is its own reviewable diff — or re-run with --force.`);
+    console.warn("Working tree is dirty; continuing because of --force.");
+  }
 }
 
 // ── 2. Get the starter.
@@ -98,11 +123,15 @@ async function gh(path: string, accept: string, auth: string | undefined): Promi
   return res;
 }
 
-async function fetchStarter(): Promise<{ dir: string; commit: string; ref: string; repo: string }> {
+type Starter = { dir: string; commit: string; ref: string; repo: string };
+let downloadDir: string | undefined;
+
+async function fetchStarter(): Promise<Starter> {
   if (sourceArg) {
-    if (!existsSync(join(sourceArg, MANIFEST))) die(`--source ${sourceArg} has no ${MANIFEST}.`);
-    const rev = spawnSync("git", ["rev-parse", "HEAD"], { cwd: sourceArg, encoding: "utf8" });
-    return { dir: sourceArg, commit: rev.status === 0 ? rev.stdout.trim() : "local", ref: "local", repo: sourceArg };
+    const dir = resolve(sourceArg);
+    requireDirectory(dir);
+    const rev = spawnSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" });
+    return { dir, commit: rev.status === 0 ? rev.stdout.trim() : "local", ref: "local", repo: sourceArg };
   }
   const auth = token();
   let ref = refArg;
@@ -116,7 +145,8 @@ async function fetchStarter(): Promise<{ dir: string; commit: string; ref: strin
   const commit = (await c.text()).trim();
   const t = await gh(`/repos/${repo}/tarball/${commit}`, "application/vnd.github+json", auth);
   if (!t.ok) die(`Could not download ${repo}@${commit} (HTTP ${t.status}).`);
-  const work = mkdtempSync(join(tmpdir(), "update-starter-"));
+  // Resolve the OS temp base (e.g. /var on macOS) before creating our own work dir.
+  const work = downloadDir = mkdtempSync(join(realpathSync(tmpdir()), "update-starter-"));
   const tgz = join(work, "starter.tgz");
   writeFileSync(tgz, Buffer.from(await t.arrayBuffer()));
   const x = spawnSync("tar", ["-xzf", tgz, "-C", work], { encoding: "utf8" });
@@ -127,16 +157,37 @@ async function fetchStarter(): Promise<{ dir: string; commit: string; ref: strin
 }
 
 // ── 3. Validate the manifest before touching anything.
-function loadManifest(dir: string): Manifest {
-  if (!existsSync(join(dir, MANIFEST))) die(`${starter.repo}@${starter.commit} has no ${MANIFEST} — that starter version predates update-starter. Pick a newer --ref.`);
+function isCanonicalPath(value: unknown): value is string {
+  // No backslashes, empty, dot or dot-dot components, drive letters, or
+  // filesystem-dependent punctuation/normalization. Hidden names are root-only.
+  return typeof value === "string" && value.split("/").every((part, i) =>
+    part && !/[^A-Za-z0-9._-]/.test(part) && !part.endsWith(".") && (i === 0 || !part.startsWith(".")));
+}
+
+function loadManifest(starter: Starter): Manifest {
+  const { dir } = starter;
+  requireDirectory(dir);
+  if (!inspectFile(dir, MANIFEST)) die(`${starter.repo}@${starter.commit} has no ${MANIFEST} — that starter version predates update-starter. Pick a newer --ref.`);
   const m = JSON.parse(readFileSync(join(dir, MANIFEST), "utf8")) as Manifest;
-  const all = [...(m.files ?? []), ...(m.merge ?? []), ...(m.retired ?? [])];
-  for (const p of all) {
-    const n = normalize(p).split("\\").join("/");
-    if (isAbsolute(p) || n.startsWith("../") || n !== p) die(`Refusing: ${MANIFEST} names an unsafe path "${p}".`);
-    if (PROTECTED.some((re) => re.test(p))) die(`Refusing: ${MANIFEST} names "${p}", which belongs to you, not the starter. Nothing was changed.`);
+  if (!m || !Array.isArray(m.files) || (m.merge !== undefined && !Array.isArray(m.merge)) || (m.retired !== undefined && !Array.isArray(m.retired))) {
+    die(`Refusing: ${MANIFEST} must use arrays for files, merge and retired.`);
   }
-  for (const p of m.merge ?? []) if (p !== "package.json") die(`Refusing: don't know how to merge "${p}".`);
+  const seen = new Set<string>();
+  for (const [list, paths] of Object.entries({ files: m.files, merge: m.merge ?? [], retired: m.retired ?? [] })) {
+    for (const p of paths) {
+      if (!isCanonicalPath(p)) {
+        die(`Refusing: ${MANIFEST} names an unsafe path ${JSON.stringify(p)}.`);
+      }
+      if (list === "merge" ? p !== "package.json" : !OWNED.some((pattern) => pattern.test(p))) {
+        die(`Refusing: ${MANIFEST} names "${p}", which is not an allowed starter-owned path for ${list}.`);
+      }
+      const key = p.toLowerCase();
+      if ([...seen].some((other) => key === other || key.startsWith(other + "/") || other.startsWith(key + "/"))) {
+        die(`Refusing: ${MANIFEST} lists overlapping paths at "${p}".`);
+      }
+      seen.add(key);
+    }
+  }
   return m;
 }
 
@@ -157,74 +208,88 @@ function mergePackageJson(ours: any, theirs: any): { merged: any; changes: strin
   return { merged, changes, depsChanged };
 }
 
-const starter = await fetchStarter();
-const manifest = loadManifest(starter.dir);
+function update(starter: Starter) {
+  const manifest = loadManifest(starter);
 
-const added: string[] = [];
-const updated: string[] = [];
-const removed: string[] = [];
-let unchanged = 0;
-const writes: Array<() => void> = [];
+  const added: string[] = [];
+  const updated: string[] = [];
+  const removed: string[] = [];
+  let unchanged = 0;
+  const writes: Array<() => void> = [];
 
-for (const p of manifest.files) {
-  const src = join(starter.dir, p);
-  if (!existsSync(src)) die(`Refusing: ${MANIFEST} lists "${p}" but the starter has no such file.`);
-  const dst = join(ROOT, p);
-  const next = readFileSync(src);
-  const mode = statSync(src).mode & 0o777;
-  if (existsSync(dst)) {
-    const same = readFileSync(dst).equals(next) && (statSync(dst).mode & 0o777) === mode;
-    if (same) { unchanged++; continue; }
-    updated.push(p);
-  } else added.push(p);
-  writes.push(() => {
-    mkdirSync(dirname(dst), { recursive: true });
-    writeFileSync(dst, next);
-    chmodSync(dst, mode);
-  });
+  for (const p of manifest.files) {
+    const src = join(starter.dir, p);
+    const source = inspectFile(starter.dir, p);
+    if (!source) die(`Refusing: ${MANIFEST} lists "${p}" but the starter has no such file.`);
+    const destination = inspectFile(ROOT, p);
+    const dst = join(ROOT, p);
+    const next = readFileSync(src);
+    const mode = source.mode & 0o777;
+    if (destination) {
+      const same = readFileSync(dst).equals(next) && (destination.mode & 0o777) === mode;
+      if (same) { unchanged++; continue; }
+      updated.push(p);
+    } else added.push(p);
+    writes.push(() => {
+      mkdirSync(dirname(dst), { recursive: true });
+      writeFileSync(dst, next);
+      chmodSync(dst, mode);
+    });
+  }
+
+  for (const p of manifest.retired ?? []) {
+    if (!inspectFile(ROOT, p)) continue;
+    removed.push(p);
+    writes.push(() => rmSync(join(ROOT, p)));
+  }
+
+  let pkgChanges: string[] = [];
+  let depsChanged = false;
+  if ((manifest.merge ?? []).includes("package.json")) {
+    if (!inspectFile(starter.dir, "package.json")) die("The starter has no package.json to merge.");
+    if (!inspectFile(ROOT, "package.json")) die("The destination has no package.json to merge.");
+    const ours = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
+    const theirs = JSON.parse(readFileSync(join(starter.dir, "package.json"), "utf8"));
+    const r = mergePackageJson(ours, theirs);
+    pkgChanges = r.changes;
+    depsChanged = r.depsChanged;
+    if (pkgChanges.length) writes.push(() => writeFileSync(join(ROOT, "package.json"), JSON.stringify(r.merged, null, 2) + "\n"));
+  }
+
+  // ── 4. Report, then (unless --dry-run) write.
+  const previous = inspectFile(ROOT, VERSION_FILE)
+    ? (JSON.parse(readFileSync(join(ROOT, VERSION_FILE), "utf8")) as { commit?: string }).commit
+    : undefined;
+  console.log(`Starter ${starter.repo}@${starter.ref} → ${starter.commit}${previous ? ` (this repo was on ${previous})` : " (no .starter-version yet)"}`);
+  for (const p of added) console.log(`  added     ${p}`);
+  for (const p of updated) console.log(`  updated   ${p}`);
+  for (const p of removed) console.log(`  removed   ${p}`);
+  for (const c of pkgChanges) console.log(`  package.json  ${c}`);
+  console.log(`  ${unchanged} starter file(s) already current.`);
+
+  if (writes.length === 0 && previous === starter.commit) {
+    console.log("Already up to date.");
+    return;
+  }
+  if (dryRun) {
+    console.log("Dry run — nothing written.");
+    return;
+  }
+  for (const w of writes) w();
+  writeFileSync(
+    join(ROOT, VERSION_FILE),
+    JSON.stringify({ repo: starter.repo, ref: starter.ref, commit: starter.commit, appliedAt: new Date().toISOString() }, null, 2) + "\n",
+  );
+  console.log(`Wrote ${VERSION_FILE}. Review with \`git diff\`, run \`npm run check\`, then commit.`);
+  if (depsChanged) console.log("Dependencies changed: run `npm install` and commit package-lock.json too (CI's `npm ci` needs them in sync).");
 }
 
-for (const p of manifest.retired ?? []) {
-  if (!existsSync(join(ROOT, p))) continue;
-  removed.push(p);
-  writes.push(() => rmSync(join(ROOT, p)));
+try {
+  checkWorkingTree();
+  update(await fetchStarter());
+} catch (e) {
+  console.error(e instanceof Error ? e.message : e);
+  process.exitCode = 1;
+} finally {
+  if (downloadDir) rmSync(downloadDir, { recursive: true, force: true });
 }
-
-let pkgChanges: string[] = [];
-let depsChanged = false;
-if ((manifest.merge ?? []).includes("package.json")) {
-  const ours = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
-  const theirs = JSON.parse(readFileSync(join(starter.dir, "package.json"), "utf8"));
-  const r = mergePackageJson(ours, theirs);
-  pkgChanges = r.changes;
-  depsChanged = r.depsChanged;
-  if (pkgChanges.length) writes.push(() => writeFileSync(join(ROOT, "package.json"), JSON.stringify(r.merged, null, 2) + "\n"));
-}
-
-// ── 4. Report, then (unless --dry-run) write.
-const previous = existsSync(join(ROOT, VERSION_FILE))
-  ? (JSON.parse(readFileSync(join(ROOT, VERSION_FILE), "utf8")) as { commit?: string }).commit
-  : undefined;
-console.log(`Starter ${starter.repo}@${starter.ref} → ${starter.commit}${previous ? ` (this repo was on ${previous})` : " (no .starter-version yet)"}`);
-for (const p of added) console.log(`  added     ${p}`);
-for (const p of updated) console.log(`  updated   ${p}`);
-for (const p of removed) console.log(`  removed   ${p}`);
-for (const c of pkgChanges) console.log(`  package.json  ${c}`);
-console.log(`  ${unchanged} starter file(s) already current.`);
-
-if (writes.length === 0 && previous === starter.commit) {
-  console.log("Already up to date.");
-  process.exit(0);
-}
-if (dryRun) {
-  console.log("Dry run — nothing written.");
-  process.exit(0);
-}
-for (const w of writes) w();
-writeFileSync(
-  join(ROOT, VERSION_FILE),
-  JSON.stringify({ repo: starter.repo, ref: starter.ref, commit: starter.commit, appliedAt: new Date().toISOString() }, null, 2) + "\n",
-);
-console.log(`Wrote ${VERSION_FILE}. Review with \`git diff\`, run \`npm run check\`, then commit.`);
-if (depsChanged) console.log("Dependencies changed: run `npm install` and commit package-lock.json too (CI's `npm ci` needs them in sync).");
-process.exit(0);

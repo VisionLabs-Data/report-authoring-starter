@@ -241,8 +241,9 @@ git add -A && git commit -m "Update starter"
 - **What it touches:** exactly the files in the starter's `starter.manifest.json`, plus your
   `package.json` — where it only sets the starter's own `scripts` / `dependencies` /
   `devDependencies` / `engines` keys and keeps anything you added. It **never** touches
-  `clients/**`, `portal.config.json`, `.env`, `README.md`, `CLAUDE.md` or `.mcp.json`, and
-  refuses a manifest that names any of them. Files the starter retired are deleted.
+  `clients/**`, `portal.config.json`, `.env`, `README.md`, `CLAUDE.md` or `.mcp.json`. It
+  refuses paths outside starter-owned locations and symlinks in any source or destination
+  path it uses, even with `--force`. Files the starter retired are deleted.
 - **Clean tree first.** It refuses if you have uncommitted changes, so the update is its own
   reviewable diff (`--force` overrides). If you had edited a starter-owned script, `git diff`
   shows your edit being replaced; re-apply it or keep yours with `git checkout -- <file>`.
