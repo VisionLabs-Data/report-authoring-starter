@@ -19,6 +19,7 @@
  */
 
 import { readFile, readdir, stat } from "fs/promises";
+import { existsSync } from "fs";
 import { join } from "path";
 import { execFileSync } from "child_process";
 import { specHash } from "./lib/report-sync-core";
@@ -121,7 +122,10 @@ async function main() {
 
   const clientDirs = clientFilter
     ? [clientFilter]
-    : (await readdir(CLIENTS_BASE, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name);
+    // No clients/ folder is a repo with no clients yet (git keeps no empty folders), not an error.
+    : existsSync(CLIENTS_BASE)
+      ? (await readdir(CLIENTS_BASE, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name)
+      : [];
 
   let hadError = false;
 

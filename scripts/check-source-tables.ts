@@ -17,19 +17,46 @@
  */
 import { readdir } from "fs/promises";
 import { readFile } from "fs/promises";
+import { existsSync } from "fs";
 import { join, sep } from "path";
 
 const bad: string[] = [];
 let checked = 0;
 
-for (const slug of await readdir("clients", { withFileTypes: true })) {
+// What counts as a broken walk, and what counts as an empty corpus. Paths here are
+// relative to the working directory, so the one way to walk the wrong tree is to run
+// from somewhere that is not the repo root — and that looks exactly like "no reports".
+// So: no package.json here → fail. A missing clients/ folder → pass: git does not keep
+// empty directories, so a repo whose only client (example-client) was deleted has no
+// clients/ folder at all in a fresh checkout or CI. Anything else that stops a read
+// (clients/ is a file, a folder we cannot read) → fail, because then we did not look.
+if (!existsSync("package.json")) {
+    console.error(`no package.json in ${process.cwd()} — run this from the repo root (npm run check does)`);
+    process.exit(1);
+}
+const isMissing = (e: unknown) => (e as NodeJS.ErrnoException).code === "ENOENT";
+let clientDirs;
+try {
+    clientDirs = await readdir("clients", { withFileTypes: true });
+} catch (e) {
+    if (!isMissing(e)) {
+        console.error(`cannot read clients/: ${(e as Error).message} — the walk is broken, not the corpus`);
+        process.exit(1);
+    }
+    console.log("No clients/ folder yet — no reports to check.");
+    process.exit(0);
+}
+
+for (const slug of clientDirs) {
     if (!slug.isDirectory()) continue;
     const dir = join("clients", slug.name, "reports");
     let entries: string[];
     try {
         entries = await readdir(dir);
-    } catch {
-        continue; // a client with no reports yet
+    } catch (e) {
+        if (isMissing(e)) continue; // a client with no reports yet
+        console.error(`cannot read ${dir}: ${(e as Error).message} — the walk is broken, not the corpus`);
+        process.exit(1);
     }
     for (const f of entries) {
         if (!f.endsWith(".report.json")) continue;
@@ -74,7 +101,7 @@ if (checked === 0) {
         console.error(`no reports checked, but ${listed.length} exist — the walk is broken, not the corpus`);
         process.exit(1);
     }
-    console.log("No reports yet — nothing to check.");
+    console.log("No reports yet — nothing to check (a new repo, or every client is still empty).");
     process.exit(0);
 }
 console.log(`ALL PASS — every dotted source_tables entry in ${checked} reports is project.dataset.table`);

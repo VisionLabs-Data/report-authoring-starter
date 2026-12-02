@@ -55,11 +55,14 @@ async function buildAndWrite(
 async function main() {
   const [clientFilter, reportFilter] = process.argv.slice(2);
 
+  // No clients/ folder is a repo with no clients yet (git keeps no empty folders), not an error.
   const clientDirs = clientFilter
     ? [clientFilter]
-    : (await readdir(CLIENTS_BASE, { withFileTypes: true }))
-        .filter((e) => e.isDirectory())
-        .map((e) => e.name);
+    : !(await exists(CLIENTS_BASE))
+      ? []
+      : (await readdir(CLIENTS_BASE, { withFileTypes: true }))
+          .filter((e) => e.isDirectory())
+          .map((e) => e.name);
 
   const results: BuildResult[] = [];
 
